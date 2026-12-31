@@ -1,5 +1,5 @@
 diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
-index 0c5041fe2..1e1b0c070 100644
+index 0c5041fe2..fe79c9aa2 100644
 --- a/apps/wordcraft/src/main.rs
 +++ b/apps/wordcraft/src/main.rs
 @@ -16,6 +16,8 @@
@@ -11,7 +11,23 @@ index 0c5041fe2..1e1b0c070 100644
  mod build_flavor;
  mod control_server;
  mod default_apps;
-@@ -822,6 +824,14 @@ fn main() -> eframe::Result {
+@@ -335,6 +337,7 @@ fn dropped_files(raw: &egui::RawInput) -> Vec<DroppedFile> {
+ /// X11 would be forced) the app stays on Wayland: forced X11 without them failed to start, and
+ /// winit panicked without libxkbcommon-x11.
+ #[cfg(all(unix, not(target_os = "macos")))]
++#[cfg_attr(target_os = "linux", allow(dead_code))]
+ fn uses_x11(
+     setting: wordcraft_ui_egui::DisplayServer,
+     env: impl Fn(&str) -> Option<std::ffi::OsString>,
+@@ -371,6 +374,7 @@ fn uses_x11(
+ /// `Err` naming the libraries winit's X11 backend opens at startup that can't be loaded: libX11,
+ /// libXcursor, libX11-xcb (which brings in libxcb), libXi, and libxkbcommon-x11 for the keyboard.
+ #[cfg(all(unix, not(target_os = "macos")))]
++#[cfg_attr(target_os = "linux", allow(dead_code))]
+ fn x11_libraries() -> Result<(), String> {
+     use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+     let mut missing: Vec<String> = [Xlib::open().err(), Xcursor::open().err(), Xlib_xcb::open().err(), XInput2::open().err()]
+@@ -822,6 +826,14 @@ fn main() -> eframe::Result {
          Some(_) => wordcraft_ui_egui::os_window::app_id().to_string(),
          None => std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| wordcraft_ui_egui::os_window::APP_ID.to_string()),
      };
@@ -26,7 +42,7 @@ index 0c5041fe2..1e1b0c070 100644
      let mut options = eframe::NativeOptions {
          viewport: egui::ViewportBuilder::default()
              .with_title(wordcraft_ui_egui::os_window::name_for(wordcraft_ui_egui::os_window::identity()))
-@@ -841,6 +851,8 @@ fn main() -> eframe::Result {
+@@ -841,6 +853,8 @@ fn main() -> eframe::Result {
      // the GPU that drives the screen (#603, #2652, #5199).
      if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
          craft::gpu::configure(setup);
@@ -35,12 +51,18 @@ index 0c5041fe2..1e1b0c070 100644
          #[cfg(any(target_os = "windows", target_os = "macos"))]
          gpu_memory::configure_memory_hints(setup);
      }
-@@ -860,6 +872,8 @@ fn main() -> eframe::Result {
+@@ -858,8 +872,12 @@ fn main() -> eframe::Result {
+     let placement = Arc::new(Mutex::new(placement));
+     #[cfg(all(unix, not(target_os = "macos")))]
      let x11 = {
-         let display_server = settings.lock().get().display_server;
-         let (x11, why) = uses_x11(display_server, |name| std::env::var_os(name), x11_libraries);
+-        let display_server = settings.lock().get().display_server;
+-        let (x11, why) = uses_x11(display_server, |name| std::env::var_os(name), x11_libraries);
++        // UOS 20: stay on native Wayland from the start, without probing X11 libraries (that probe
++        // would dlopen libX11/libxcb into the process even though the X11 backend is never used).
 +        #[cfg(target_os = "linux")]
-+        let (x11, why) = (false, format!("{why}; UOS 20 build: native Wayland only (Mali EGL)"));
++        let (x11, why) = (false, "display: native Wayland; UOS 20 build: native Wayland only (Mali EGL)".to_string());
++        #[cfg(not(target_os = "linux"))]
++        let (x11, why) = uses_x11(settings.lock().get().display_server, |name| std::env::var_os(name), x11_libraries);
          log::info!("{why}");
          if x11 {
              options.event_loop_builder = Some(Box::new(|b| {

@@ -17,7 +17,7 @@ on:
         default: false
 
 env:
-  UOS_REV: uos20.2
+  UOS_REV: uos20.3
 
 permissions:
   contents: read

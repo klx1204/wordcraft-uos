@@ -39,8 +39,8 @@
 - `uos20/wgpu-hal-30.0.1.patch`：Mali `libmali` EGL 兼容补丁（解包 `wgpu-hal-30.0.1.crate` 后应用）。
 - `uos20/wordcraft-postinstall.sh`：UOS postinst（构建时覆盖 `packaging/linux/postinst.sh`）。
 
-改补丁后请把工作流里的 `UOS_REV` 递增（如 `uos20.2` → `uos20.2`），这样 deb 版本
-（`0.22.0+uos20.2`）和 artifact 名都会变化。
+改补丁后请把工作流里的 `UOS_REV` 递增（如 `uos20.3` → `uos20.3`），这样 deb 版本
+（`0.22.0+uos20.3`）和 artifact 名都会变化。
 
 ## 触发与下载
 
@@ -49,17 +49,17 @@ gh workflow run uos20-deb.yml -R klx1204/wordcraft-uos -f tag=v0.22.0
 gh run list -R klx1204/wordcraft-uos --workflow uos20-deb.yml
 gh run watch <run-id> -R klx1204/wordcraft-uos --exit-status --interval 20
 gh run download <run-id> -R klx1204/wordcraft-uos \
-  -n wordcraft-uos20-v0.22.0-uos20.2 -D out
+  -n wordcraft-uos20-v0.22.0-uos20.3 -D out
 ```
 
 网络不通时加 `HTTPS_PROXY=http://127.0.0.1:7890 HTTP_PROXY=http://127.0.0.1:7890`。
 
-工作流不发布 Release/tag；产物为 `wordcraft-0.22.0+uos20.2-linux-aarch64.deb` 和 `SHA256SUMS`。
+工作流不发布 Release/tag；产物为 `wordcraft-0.22.0+uos20.3-linux-aarch64.deb` 和 `SHA256SUMS`。
 
 ## 本机安装与验收
 
 ```sh
-sudo dpkg -i wordcraft-0.22.0+uos20.2-linux-aarch64.deb
+sudo dpkg -i wordcraft-0.22.0+uos20.3-linux-aarch64.deb
 dpkg -l wordcraft | tail -1
 WAYLAND_DISPLAY=wayland-0 wordcraft --sample &
 pid=$(pgrep -x wordcraft | head -1)
