@@ -227,3 +227,15 @@ index 9b0314c8f..b63cf4db2 100644
      let motion_full = app.resolved_root().motion == MotionMode::Full;
      // The page list is the state's; a command that set `options_pane` since the last pass wins.
      // PLAN: assumed field `options_state: PreferencesState` on WordApp (app-hub)
+diff --git a/crates/ui-egui/src/window_ui.rs b/crates/ui-egui/src/window_ui.rs
+index e25d63db8..26d8323d8 100644
+--- a/crates/ui-egui/src/window_ui.rs
++++ b/crates/ui-egui/src/window_ui.rs
+@@ -188,6 +188,7 @@ impl WordApp {
+             ime_origin: _,
+             user_origin: _,
+             native_scale: _,
++            uos_scale_ratio: _,
+             software_drawing: _,
+             auto_scale_limit: _,
+             legacy_interface_size: _,
