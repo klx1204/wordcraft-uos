@@ -1,0 +1,89 @@
+# Builds a UOS 20 (aarch64, glibc 2.28) .deb from an upstream WordCraft tag in a Debian 10
+# container, applying the patches in uos20/. Artifacts are scratch builds for local use;
+# this workflow publishes no release.
+name: uos20-deb
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream tag, e.g. v0.22.0 (empty: newest stable upstream tag)"
+        required: false
+        default: ""
+      force:
+        description: "Rebuild even if this tag already has an artifact"
+        required: false
+        type: boolean
+        default: false
+
+env:
+  UOS_REV: uos20.1
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: uos20-deb
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - name: Pick upstream tag
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_FORCE: ${{ inputs.force }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(git ls-remote --tags --refs https://github.com/storytold/wordcraft.git 'v*' |
+              sed 's|.*refs/tags/||' | grep -Ev -- '-(rc|nightly)\.' | sort -V | tail -n 1)
+          fi
+          case "$tag" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::invalid tag '$tag'"; exit 1 ;;
+          esac
+          case "$tag" in
+            *\"*|*\'*|*' '*|*$'\n'*) echo "::error::bad tag '$tag'"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "resolved tag: $tag"
+          count=$(gh api "repos/$REPO/actions/artifacts?name=wordcraft-uos20-${tag}-${UOS_REV}" \
+            --jq '[.artifacts[] | select(.expired == false)] | length')
+          if [ "$count" != "0" ] && [ "${INPUT_FORCE:-}" != "true" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "artifact wordcraft-uos20-${tag}-${UOS_REV} already exists; skipping (use force=true to rebuild)"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build deb in Debian 10
+        run: bash uos20/ci-build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wordcraft-uos20-${{ needs.resolve.outputs.tag }}-${{ env.UOS_REV }}
+          path: |
+            out/*.deb
+            out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90

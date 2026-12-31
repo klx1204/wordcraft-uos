@@ -1,0 +1,229 @@
+diff --git a/apps/wordcraft/src/main.rs b/apps/wordcraft/src/main.rs
+index 0c5041fe2..1e1b0c070 100644
+--- a/apps/wordcraft/src/main.rs
++++ b/apps/wordcraft/src/main.rs
+@@ -16,6 +16,8 @@
+ mod appimage_env;
+ #[cfg(test)]
+ mod build_channel;
++#[cfg(target_os = "linux")]
++mod uos_graphics;
+ mod build_flavor;
+ mod control_server;
+ mod default_apps;
+@@ -822,6 +824,14 @@ fn main() -> eframe::Result {
+         Some(_) => wordcraft_ui_egui::os_window::app_id().to_string(),
+         None => std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| wordcraft_ui_egui::os_window::APP_ID.to_string()),
+     };
++    // UOS 20 (aarch64, Mali libmali): EGL only works on the native Wayland session. X11/XWayland
++    // falls back to Mesa software rendering, which this build refuses. `--version`/`--help`
++    // returned above, so a headless package smoke test still works without a display.
++    #[cfg(target_os = "linux")]
++    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("WAYLAND_SOCKET").is_none() {
++        complain(format_args!("UOS 20 needs a Wayland session (WAYLAND_DISPLAY/WAYLAND_SOCKET is not set); refusing X11/software rendering"));
++        std::process::exit(1);
++    }
+     let mut options = eframe::NativeOptions {
+         viewport: egui::ViewportBuilder::default()
+             .with_title(wordcraft_ui_egui::os_window::name_for(wordcraft_ui_egui::os_window::identity()))
+@@ -841,6 +851,8 @@ fn main() -> eframe::Result {
+     // the GPU that drives the screen (#603, #2652, #5199).
+     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+         craft::gpu::configure(setup);
++        #[cfg(target_os = "linux")]
++        uos_graphics::configure(setup);
+         #[cfg(any(target_os = "windows", target_os = "macos"))]
+         gpu_memory::configure_memory_hints(setup);
+     }
+@@ -860,6 +872,8 @@ fn main() -> eframe::Result {
+     let x11 = {
+         let display_server = settings.lock().get().display_server;
+         let (x11, why) = uses_x11(display_server, |name| std::env::var_os(name), x11_libraries);
++        #[cfg(target_os = "linux")]
++        let (x11, why) = (false, format!("{why}; UOS 20 build: native Wayland only (Mali EGL)"));
+         log::info!("{why}");
+         if x11 {
+             options.event_loop_builder = Some(Box::new(|b| {
+diff --git a/apps/wordcraft/src/uos_graphics.rs b/apps/wordcraft/src/uos_graphics.rs
+new file mode 100644
+index 000000000..13b3cd3d7
+--- /dev/null
++++ b/apps/wordcraft/src/uos_graphics.rs
+@@ -0,0 +1,45 @@
++//! UOS 20 (aarch64, Mali libmali) graphics start-up.
++//!
++//! Mali has no usable Vulkan driver and the X11/GLX path has no Mali EGL adapter, so this build
++//! renders through wgpu's GL backend on native Wayland's EGL (libmali), keeps the device request
++//! inside what the adapter reports, and refuses CPU/software adapters (llvmpipe, swrast).
++
++use eframe::egui_wgpu::WgpuSetupCreateNew;
++use eframe::wgpu::{Adapter, Backends, DeviceDescriptor, DeviceType};
++
++/// Applies the UOS 20 backend and adapter choices to eframe's wgpu setup. Runs after the suite's
++/// own GPU setup so its adapter selector and device descriptor are replaced.
++#[cfg(target_os = "linux")]
++pub fn configure(create: &mut WgpuSetupCreateNew) {
++    // Mali has no Vulkan; GL/EGL (libmali) is the only hardware path. WGPU_BACKEND still overrides
++    // this for troubleshooting.
++    create.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::GL);
++    let describe = std::sync::Arc::clone(&create.device_descriptor);
++    create.device_descriptor = std::sync::Arc::new(move |adapter: &Adapter| {
++        let descriptor = describe(adapter);
++        DeviceDescriptor {
++            required_limits: descriptor
++                .required_limits
++                .clone()
++                .using_resolution(adapter.limits())
++                .using_alignment(adapter.limits())
++                .or_worse_values_from(&adapter.limits()),
++            ..descriptor
++        }
++    });
++    create.native_adapter_selector = Some(std::sync::Arc::new(select_hardware_adapter));
++}
++
++#[cfg(target_os = "linux")]
++fn select_hardware_adapter(adapters: &[Adapter], surface: Option<&eframe::wgpu::Surface<'_>>) -> Result<Adapter, String> {
++    adapters
++        .iter()
++        .find(|adapter| {
++            let info = adapter.get_info();
++            let name = info.name.to_ascii_lowercase();
++            let hardware = info.device_type != DeviceType::Cpu && !name.contains("llvmpipe") && !name.contains("swrast");
++            hardware && surface.is_none_or(|surface| adapter.is_surface_supported(surface))
++        })
++        .cloned()
++        .ok_or_else(|| "UOS 20: no hardware GL/EGL adapter for this window (refusing software rendering)".to_string())
++}
+diff --git a/crates/ui-egui/src/app.rs b/crates/ui-egui/src/app.rs
+index 6295a5594..2f9acff40 100644
+--- a/crates/ui-egui/src/app.rs
++++ b/crates/ui-egui/src/app.rs
+@@ -9,10 +9,51 @@ use craft::platform::clock::monotonic_ms;
+ use craft::theme::ComponentSet;
+ use craft::ui::runtime::commands::CommandInput;
+ use craft::ui::runtime::cursor::WindowsTextCursor;
+-use craft::ui::runtime::env::{AltCodePages, ResolvedRoot, RootEnv, WheelSpeed};
++use craft::ui::runtime::env::{AltCodePages, ResolvedRoot, RootEnv, Scale, WheelSpeed};
+ use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+ use craft::ui::runtime::windows::WindowHost;
+ 
++/// UOS 20: DDE's system scaling lives in `com.deepin.xsettings scale-factor` (for example 1.75)
++/// while KWin 5.27's Wayland output scale stays 1.0, so winit's `native_pixels_per_point` alone
++/// leaves the interface at 100%. Read the DDE factor once and treat it as this display's scale;
++/// the caller multiplies the interface scale by the ratio back to winit's native scale.
++#[cfg(target_os = "linux")]
++fn uos_system_scale() -> f32 {
++    if cfg!(test) {
++        return 1.0;
++    }
++    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
++    *SCALE.get_or_init(|| {
++        for (program, args) in [
++            ("gsettings", &["get", "com.deepin.xsettings", "scale-factor"][..]),
++            ("dconf", &["read", "/com/deepin/xsettings/scale-factor"][..]),
++        ] {
++            let Ok(output) = std::process::Command::new(program).args(args).output() else {
++                continue;
++            };
++            if !output.status.success() {
++                continue;
++            }
++            let Ok(text) = std::str::from_utf8(&output.stdout) else {
++                continue;
++            };
++            let text = text.trim().trim_matches('\'');
++            if let Ok(scale) = text.parse::<f32>()
++                && scale.is_finite()
++                && (0.5..=4.0).contains(&scale)
++            {
++                return scale;
++            }
++        }
++        1.0
++    })
++}
++
++#[cfg(not(target_os = "linux"))]
++fn uos_system_scale() -> f32 {
++    1.0
++}
++
+ pub(crate) mod command_board;
+ mod commands;
+ mod control;
+@@ -133,6 +174,7 @@ impl WordApp {
+             pass_roots: None,
+             capture_token: 0,
+             native_scale: 1.0,
++            uos_scale_ratio: 1.0,
+             software_drawing: false,
+             auto_scale_limit: f32::INFINITY,
+             legacy_interface_size: None,
+@@ -232,8 +274,9 @@ impl WordApp {
+         let point = self.ui.touchpad_scroll_speed.touchpad_factor();
+         #[cfg(target_arch = "wasm32")]
+         let point = self.ui.scroll_speed.wheel_factor();
++        let interface_scale = self.ui.interface_size.scale(self.native_scale, self.auto_scale_limit);
+         let mut env = RootEnv::new()
+-            .scale(self.ui.interface_size.scale(self.native_scale, self.auto_scale_limit))
++            .scale(Scale::new(interface_scale.0 * self.uos_scale_ratio))
+             .direction(direction)
+             .mode(self.ui.theme.mode())
+             .wheel_speed(WheelSpeed::new(line, point))
+@@ -288,16 +331,23 @@ impl WordApp {
+             // run inside its folders, as that pass did.
+             let roots = self.pass_roots.take();
+             wordcraft_engine::file_access::confine(roots.as_ref(), || self.run_fired(&ctx, &out));
+-            self.native_scale = theme::usable_scale(ctx.native_pixels_per_point().unwrap_or(1.0));
+-            if let Some(native) = ctx.native_pixels_per_point()
++            let winit_native = theme::usable_scale(ctx.native_pixels_per_point().unwrap_or(1.0));
++            let effective_scale = winit_native.max(uos_system_scale());
++            self.native_scale = effective_scale;
++            self.uos_scale_ratio = effective_scale / winit_native;
++            if ctx.native_pixels_per_point().is_some()
+                 && let Some(old) = self.legacy_interface_size.take()
+             {
+-                self.ui.interface_size = theme::migrate_legacy_interface_size(old, native);
++                self.ui.interface_size = theme::migrate_legacy_interface_size(old, effective_scale);
+             }
+             // Auto never draws larger than the smallest screen a window is on allows (#4030).
+             let host = WindowHost::of(&ctx);
++            let ratio = self.uos_scale_ratio;
+             self.auto_scale_limit = theme::auto_scale_limit_over(
+-                self.windows.viewports(&ctx).into_iter().filter_map(|v| host.monitor_of(v)).map(|m| (m.size_px, m.scale)),
++                self.windows.viewports(&ctx)
++                    .into_iter()
++                    .filter_map(|v| host.monitor_of(v))
++                    .map(|m| (m.size_px, theme::usable_scale(m.scale) * ratio)),
+                 self.native_scale,
+             );
+         }
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index 385069147..6937ec0bb 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -519,6 +519,10 @@ pub struct WordApp {
+     /// The display scale (native pixels per point) seen in the last frame, 1.0 before the first;
+     /// `ui.interfaceSize` reports the size Auto draws at with it.
+     native_scale: f32,
++    /// UOS 20: the ratio between DDE's system scale and winit's reported native scale. 1.0 when
++    /// KWin reports the real scale (the normal case); on UOS 20 KWin reports 1.0 while DDE's
++    /// system scale is e.g. 1.75, so the root interface scale is multiplied by this ratio.
++    uos_scale_ratio: f32,
+     /// The window is drawn by the processor, not a graphics card (WARP on Windows, llvmpipe on
+     /// Linux; #2221): the desktop app sets it once it knows the adapter. Every animated frame is
+     /// then the whole window drawn in software, so animations that follow the system stop
+diff --git a/crates/ui-egui/src/options.rs b/crates/ui-egui/src/options.rs
+index 9b0314c8f..b63cf4db2 100644
+--- a/crates/ui-egui/src/options.rs
++++ b/crates/ui-egui/src/options.rs
+@@ -1138,7 +1138,7 @@ pub fn page(app: &mut WordApp, ui: &mut Ui) {
+     // The page title, as the other File pages' (production's 26 pt semibold).
+     Text::new(tl!("Options")).role(TypeRole::Display).show(ui);
+     let current = if PANES.contains(&app.ui.options_pane.as_str()) { app.ui.options_pane.clone() } else { "general".to_string() };
+-    let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
++    let native = app.native_scale;
+     let motion_full = app.resolved_root().motion == MotionMode::Full;
+     // The page list is the state's; a command that set `options_pane` since the last pass wins.
+     // PLAN: assumed field `options_state: PreferencesState` on WordApp (app-hub)
